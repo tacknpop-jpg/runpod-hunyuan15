@@ -1,0 +1,58 @@
+name: build-hunyuan15-image-crane
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  append:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install crane
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/google/go-containerregistry/releases/download/v0.20.4/go-containerregistry_Linux_x86_64.tar.gz -o /tmp/gcr.tar.gz
+          sudo tar -xzf /tmp/gcr.tar.gz -C /usr/local/bin crane
+
+      - name: Log in to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build layers
+        run: |
+          set -euo pipefail
+          mkdir -p layers
+          make_layer() {
+            local url="$1" destdir="$2" fname="$3" out="$4"
+            mkdir -p "work/$destdir"
+            curl -fL --retry 3 -o "work/$destdir/$fname" "$url"
+            tar --owner=0 --group=0 --numeric-owner -cf "layers/$out" -C work "$destdir"
+            rm -rf work
+            mkdir -p work
+          }
+          make_layer "https://huggingface.co/Comfy-Org/Hunyuan-Video-1.5/resolve/main/split_files/diffusion_models/hunyuanvideo1.5_720p_i2v_cfg_distilled_fp8_scaled.safetensors" "comfyui/models/diffusion_models" "hunyuanvideo1.5_720p_i2v_cfg_distilled_fp8_scaled.safetensors" "diffusion_models.tar"
+          make_layer "https://huggingface.co/Comfy-Org/Hunyuan-Video-1.5/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors" "comfyui/models/text_encoders" "qwen_2.5_vl_7b_fp8_scaled.safetensors" "text_encoders_qwen.tar"
+          make_layer "https://huggingface.co/Comfy-Org/Hunyuan-Video-1.5/resolve/main/split_files/text_encoders/byt5_small_glyphxl_fp16.safetensors" "comfyui/models/text_encoders" "byt5_small_glyphxl_fp16.safetensors" "text_encoders_byt5.tar"
+          make_layer "https://huggingface.co/Comfy-Org/Hunyuan-Video-1.5/resolve/main/split_files/vae/hunyuanvideo15_vae_fp16.safetensors" "comfyui/models/vae" "hunyuanvideo15_vae_fp16.safetensors" "vae.tar"
+          make_layer "https://huggingface.co/Comfy-Org/Hunyuan-Video-1.5/resolve/main/split_files/clip_vision/sigclip_vision_patch14_384.safetensors" "comfyui/models/clip_vision" "sigclip_vision_patch14_384.safetensors" "clip_vision.tar"
+          ls -lh layers/
+
+      - name: Append layers and push
+        run: |
+          set -euo pipefail
+          crane append \
+            -b runpod/worker-comfyui:5.10.0-base-cuda12.8.1 \
+            -f layers/diffusion_models.tar \
+            -f layers/text_encoders_qwen.tar \
+            -f layers/text_encoders_byt5.tar \
+            -f layers/vae.tar \
+            -f layers/clip_vision.tar \
+            -t ghcr.io/tacknpop-jpg/runpod-hunyuan15:v1
+          crane manifest ghcr.io/tacknpop-jpg/runpod-hunyuan15:v1 | head -c 2000
+          echo
